@@ -1723,3 +1723,72 @@ class TestSegChannelRatio:
         sys_ = np.ones(1000, dtype=np.float32)
         r = _seg_channel_ratio(mic, sys_, 0.0, 5.0, 100, 1000)
         assert r == pytest.approx(0.5)
+
+
+class TestChinesePunctuation:
+    """Whisper drops or mixes punctuation in Chinese; the prompt steers it and
+    ASCII marks next to Chinese text become full-width."""
+
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            ("你好吗?我们开始吧,先看第一项", "你好吗？我们开始吧，先看第一项"),
+            ("他说: 好的. 然后继续", "他说：好的。然后继续"),
+            ("真的!太好了;下一个", "真的！太好了；下一个"),
+            ("版本1.5已经发布", "版本1.5已经发布"),
+            ("Python 3, Rust and Go", "Python 3, Rust and Go"),
+            ("等一下...我看看", "等一下...我看看"),
+            ("用Python, 很方便", "用Python，很方便"),
+            ("我们先用Python,", "我们先用Python，"),
+        ],
+    )
+    def test_fullwidth_conversion(self, raw, expected):
+        from millet.transcribe import _fullwidth_cjk_punctuation
+
+        assert _fullwidth_cjk_punctuation(raw) == expected
+
+    def test_default_prompt_only_for_chinese(self):
+        from millet.transcribe import _DEFAULT_INITIAL_PROMPTS, _resolve_initial_prompt
+
+        cfg = TranscriptionConfig()
+        assert _resolve_initial_prompt(cfg, "zh") == _DEFAULT_INITIAL_PROMPTS["zh"]
+        assert _resolve_initial_prompt(cfg, "en") == ""
+        assert _resolve_initial_prompt(cfg, None) == ""
+
+    def test_explicit_prompt_wins_and_empty_disables(self):
+        from millet.transcribe import _resolve_initial_prompt
+
+        assert _resolve_initial_prompt(TranscriptionConfig(initial_prompt="Glossary: Kubernetes."), "en") == "Glossary: Kubernetes."
+        assert _resolve_initial_prompt(TranscriptionConfig(initial_prompt=""), "zh") == ""
+
+    @pytest.mark.parametrize("lang, expect_prompt", [("zh", True), ("en", False)])
+    def test_prompt_reaches_whisperx(self, monkeypatch, lang, expect_prompt):
+        from millet.transcribe import _load_whisperx_asr_model
+
+        captured = {}
+        fake = SimpleNamespace(load_model=lambda *a, **kw: captured.update(kw) or "model")
+        monkeypatch.setitem(sys.modules, "whisperx", fake)
+        _load_whisperx_asr_model(TranscriptionConfig(device="cpu"), lang)
+        assert ("asr_options" in captured) is expect_prompt
+        if expect_prompt:
+            assert captured["asr_options"]["initial_prompt"]
+
+    @pytest.mark.parametrize(
+        "lang, text, expected",
+        [("zh", "好的,我们走吧", "好的，我们走吧"), ("en", "ok, go", "ok, go")],
+    )
+    def test_transcribe_asr_converts_only_chinese(self, monkeypatch, lang, text, expected):
+        class FakeMlxWhisper:
+            @staticmethod
+            def transcribe(audio, **kwargs):
+                return {
+                    "text": text,
+                    "language": lang,
+                    "segments": [{"start": 0, "end": 1, "text": text}],
+                }
+
+        monkeypatch.setitem(sys.modules, "mlx_whisper", FakeMlxWhisper)
+        config = TranscriptionConfig(asr_backend="mlx", mlx_model="test/model")
+        result = _transcribe_asr("audio.wav", config, lang)
+        assert result["segments"][0]["text"] == expected
+        assert result["text"] == expected

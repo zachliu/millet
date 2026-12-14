@@ -123,6 +123,14 @@ def _cue_frames(audio_path, enabled: bool):
     help="Language code or 'auto' to detect (default: auto). Examples: en, de, fr, es, tr, fa",
 )
 @click.option(
+    "--initial-prompt",
+    type=str,
+    default=None,
+    help="Whisper initial prompt; steers style such as punctuation and "
+    "script (whisperx backend). Default: a punctuated Simplified Chinese "
+    "sentence for -l zh, none otherwise. Pass '' to disable.",
+)
+@click.option(
     "--hf-token",
     type=str,
     default=None,
@@ -267,6 +275,7 @@ def transcribe(
     compute_type,
     batch_size,
     language,
+    initial_prompt,
     hf_token,
     min_speakers,
     max_speakers,
@@ -344,6 +353,7 @@ def transcribe(
         compute_type=compute_type,
         batch_size=batch_size,
         language=language,
+        initial_prompt=initial_prompt,
         hf_token=hf_token if not no_diarize else None,
         min_speakers=min_speakers,
         max_speakers=max_speakers,

@@ -16,6 +16,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -509,6 +510,9 @@ class TranscriptionConfig:
     compute_type: str = "float16"
     batch_size: int = 16
     language: str = "auto"
+    # Whisper initial prompt (whisperx backend).  None = per-language default
+    # (_DEFAULT_INITIAL_PROMPTS), "" = no prompt.
+    initial_prompt: str | None = None
     hf_token: str | None = None
     min_speakers: int | None = None
     max_speakers: int | None = None
@@ -1113,13 +1117,60 @@ def _load_whisperx_asr_model(config: TranscriptionConfig, language: str | None):
     print(
         f"  Loading model: {config.model} ({config.compute_type}) on {config.device}{device_note}"
     )
+    kwargs = {}
+    prompt = _resolve_initial_prompt(config, language)
+    if prompt:
+        print(f"  Initial prompt: {prompt}")
+        kwargs["asr_options"] = {"initial_prompt": prompt}
     return whisperx.load_model(
         config.model,
         config.device,
         compute_type=config.compute_type,
         language=language,
         vad_options=vad_options,
+        **kwargs,
     )
+
+
+# Whisper tends to drop punctuation in Chinese and drift into Traditional
+# characters.  A short punctuated Simplified sentence as the initial prompt
+# steers its style without touching what it hears.
+_DEFAULT_INITIAL_PROMPTS = {
+    "zh": "以下是普通话的句子，使用简体中文，带有标点符号。",  # noqa: RUF001
+}
+
+
+def _resolve_initial_prompt(config: TranscriptionConfig, language: str | None) -> str:
+    if config.initial_prompt is not None:
+        return config.initial_prompt
+    return _DEFAULT_INITIAL_PROMPTS.get(language or "", "")
+
+
+_CJK_CHAR = "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]"
+_FULLWIDTH_MARKS = {
+    ",": "\uff0c", "?": "\uff1f", "!": "\uff01", ";": "\uff1b", ":": "\uff1a",
+}
+_ASCII_MARK_RE = re.compile(rf"({_CJK_CHAR})?\s*([,?!;:])\s*({_CJK_CHAR})?")
+_ASCII_PERIOD_RE = re.compile(rf"(?<={_CJK_CHAR})\.(?![0-9A-Za-z.])\s*")
+
+
+def _fullwidth_cjk_punctuation(text: str) -> str:
+    """Turn ASCII , ? ! ; : . into full-width marks next to Chinese text.
+
+    Whisper mixes ASCII and full-width commas in one Chinese transcript.  A
+    mark is converted only when a CJK character sits beside it, or it ends
+    the segment, so "1.5" or "Windows 11, Linux" are left alone.
+    """
+
+    def _mark(m: re.Match) -> str:
+        before, mark, after = m.groups()
+        at_end = m.end() == len(text) and mark != ":"
+        if not (before or after or at_end):
+            return m.group(0)
+        return f"{before or ''}{_FULLWIDTH_MARKS[mark]}{after or ''}"
+
+    text = _ASCII_MARK_RE.sub(_mark, text)
+    return _ASCII_PERIOD_RE.sub("。", text)
 
 
 def _run_whisperx_asr(
@@ -1149,6 +1200,21 @@ def _transcribe_asr(
     whisperx_model=None,
 ):
     """Run the selected ASR backend and return a WhisperX-compatible result."""
+    result = _run_asr_backend(audio, config, language, whisperx_model)
+    if (result.get("language") or language or "").startswith("zh"):
+        for seg in result.get("segments", []):
+            seg["text"] = _fullwidth_cjk_punctuation(seg.get("text", ""))
+        if "text" in result:
+            result["text"] = _fullwidth_cjk_punctuation(result["text"])
+    return result
+
+
+def _run_asr_backend(
+    audio,
+    config: TranscriptionConfig,
+    language: str | None,
+    whisperx_model=None,
+):
     if config.asr_backend == "mlx":
         import mlx_whisper
 

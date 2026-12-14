@@ -40,6 +40,21 @@ class TestEscapeXml:
     def test_no_escaping_needed(self):
         assert _escape_xml("hello world") == "hello world"
 
+    def test_cjk_runs_wrapped_in_fallback_font(self, monkeypatch):
+        """DejaVu has no CJK glyphs: Chinese runs switch font, Latin stays."""
+        import millet.pdf as pdf
+
+        monkeypatch.setattr(pdf, "_cjk_font_available", True)
+        out = _escape_xml("我们用 Python 写代码，A&B")
+        f = f'<font name="{pdf._CJK_FONT}">'
+        assert out == f"{f}我们用</font> Python {f}写代码，</font>A&amp;B"
+
+    def test_cjk_left_alone_without_fallback_font(self, monkeypatch):
+        import millet.pdf as pdf
+
+        monkeypatch.setattr(pdf, "_cjk_font_available", False)
+        assert _escape_xml("我们") == "我们"
+
 
 # ─── _md_to_markup() ───────────────────────────────────────────────────────
 
@@ -159,6 +174,26 @@ class TestGeneratePdf:
         plain_path = tmp_path / "test_plain.pdf"
         generate_pdf(transcript, plain_path, language="en")
         assert result.stat().st_size >= plain_path.stat().st_size
+
+    def test_chinese_transcript_embeds_cjk_font(self, tmp_path):
+        import pytest
+        from reportlab.pdfbase import pdfmetrics
+
+        import millet.pdf as pdf
+
+        pdf._register_fonts()
+        if not pdf._cjk_font_available:
+            pytest.skip("no CJK TrueType font installed")
+        zh = Transcript(
+            audio_file="meeting-20260101-120000.wav",
+            language="zh",
+            duration=8.0,
+            segments=[Segment(0.0, 8.0, "明天下午三点开会 Python 测试。", speaker="YOU")],
+            speakers=[Speaker(id="YOU", label="YOU")],
+        )
+        out = generate_pdf(zh, tmp_path / "zh.pdf", language="zh")
+        face = pdfmetrics.getFont(pdf._CJK_FONT).face.name
+        assert face in out.read_bytes()
 
 
 # ─── Attestation footer vs CONFIDENTIAL watermark (0.19.0) ─────────────────

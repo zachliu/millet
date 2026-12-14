@@ -47,8 +47,24 @@ _DEJAVU_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 # Noto Naskh Arabic for Farsi/Persian RTL text.
 _NOTO_ARABIC_REGULAR = "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"
 _NOTO_ARABIC_BOLD = "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf"
+# DejaVu has no Chinese/Japanese glyphs, so CJK runs switch to a TrueType
+# CJK font.  (Noto Sans CJK ships CFF outlines, which ReportLab cannot embed.)
+_CJK_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+)
+_CJK_FONT = "CJKFallback"
+# Han, CJK punctuation, kana, fullwidth forms.  Hangul is left out: the
+# fallback fonts above do not cover it.
+_CJK_RUN_RE = re.compile(
+    "[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+    "\uf900-\ufaff\uff00-\uffef]+"
+)
 
 _fonts_registered = False
+_cjk_font_available = False
 
 from millet.crosstalk import is_reserved_label
 from millet.languages import PDF_SECTIONS as _PDF_SECTIONS
@@ -72,6 +88,18 @@ def _register_fonts():
         pdfmetrics.registerFontFamily(
             "NotoNaskhArabic", normal="NotoNaskhArabic", bold="NotoNaskhArabic-Bold",
         )
+    global _cjk_font_available
+    for path in _CJK_FONT_CANDIDATES:
+        if Path(path).exists():
+            pdfmetrics.registerFont(TTFont(_CJK_FONT, path))
+            # No bold face: map every style to the one font so <b>/<i>
+            # around a CJK run still resolves.
+            pdfmetrics.registerFontFamily(
+                _CJK_FONT, normal=_CJK_FONT, bold=_CJK_FONT,
+                italic=_CJK_FONT, boldItalic=_CJK_FONT,
+            )
+            _cjk_font_available = True
+            break
     _fonts_registered = True
 
 
@@ -290,10 +318,18 @@ def _fmt_duration(seconds: float) -> str:
 
 
 def _escape_xml(text: str) -> str:
-    """Escape text for ReportLab's XML-based Paragraph markup."""
+    """Escape text for ReportLab's XML-based Paragraph markup.
+
+    Runs of CJK characters are wrapped in the CJK fallback font (when one is
+    installed) so they render instead of as empty boxes.
+    """
     text = text.replace("&", "&amp;")
     text = text.replace("<", "&lt;")
     text = text.replace(">", "&gt;")
+    if _cjk_font_available:
+        text = _CJK_RUN_RE.sub(
+            lambda m: f'<font name="{_CJK_FONT}">{m.group(0)}</font>', text
+        )
     return text
 
 
